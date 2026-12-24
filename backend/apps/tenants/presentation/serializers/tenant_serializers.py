@@ -17,3 +17,8 @@ class SubscribeSerializer(serializers.Serializer):
 
 class QuoteSerializer(SubscribeSerializer):
     pass
+
+
+class MemberInviteSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+    role = serializers.ChoiceField(choices=["admin", "monitor", "viewer"])

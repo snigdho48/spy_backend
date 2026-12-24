@@ -6,6 +6,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from apps.accounts.infrastructure.models.user import User
 from apps.tenants.application.services.workspace_service import SubscriptionService
 from apps.tenants.domain.plan_catalog import invalidate_catalog_cache
 from apps.tenants.infrastructure.models.catalog import PackageFeature
@@ -227,3 +228,49 @@ class TestPackaging:
             service.get_tenant_subscription(tenant)
         assert len(first) > len(second)
         assert len(second) <= 2
+
+    def test_invite_member_respects_package_member_cap(self, api_client):
+        owner = _register(api_client, "owner-mem@example.com", "Member Org")
+        extra = User.objects.create_user(
+            email="extra-mem@example.com",
+            password="SecurePass123!",
+            full_name="Extra",
+        )
+        third = User.objects.create_user(
+            email="third-mem@example.com",
+            password="SecurePass123!",
+            full_name="Third",
+        )
+        _auth(api_client, owner["tokens"])
+        first = api_client.post(
+            reverse("workspace-members"),
+            {"email": extra.email, "role": "monitor"},
+            format="json",
+        )
+        assert first.status_code == status.HTTP_201_CREATED
+        second = api_client.post(
+            reverse("workspace-members"),
+            {"email": third.email, "role": "viewer"},
+            format="json",
+        )
+        assert second.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_expired_paid_period_creates_renewal_payment(self, api_client):
+        data = _register(api_client, "renew@example.com", "Renew Org")
+        tenant = Tenant.objects.get(pk=data["tenant"]["id"])
+        SubscriptionService().subscribe(
+            tenant=tenant,
+            plan_code="personal",
+            monitored_seats=1,
+            feature_codes=["location"],
+            require_payment=False,
+        )
+        tenant.refresh_from_db()
+        tenant.paid_until = timezone.now()
+        tenant.save(update_fields=["paid_until", "updated_at"])
+        _auth(api_client, data["tokens"])
+        current = api_client.get(reverse("subscription-current"))
+        assert current.status_code == status.HTTP_200_OK
+        assert current.data["subscription"]["paid_expired"] is True
+        assert current.data["subscription"]["payment_required"] is True
+        assert current.data["subscription"]["pending_payment"]["plan_code"] == "personal"

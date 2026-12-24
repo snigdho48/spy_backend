@@ -151,6 +151,7 @@ class DeviceDetailView(TenantMixin, APIView):
         serializer = DevicePhotoSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         tenant = self.get_tenant()
+        SubscriptionService().require_monitoring(tenant)
         device = DeviceManagementService().set_photo_url(
             user=request.user,
             tenant=tenant,

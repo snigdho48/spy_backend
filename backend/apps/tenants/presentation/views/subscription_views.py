@@ -4,6 +4,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.application.services.auth_service import AuthenticationService
 from apps.tenants.application.services.workspace_service import (
+    MembershipService,
     SubscriptionService,
     WorkspaceService,
 )
@@ -14,6 +15,7 @@ from apps.tenants.domain.plan_catalog import (
     plan_to_dict,
 )
 from apps.tenants.presentation.serializers.tenant_serializers import (
+    MemberInviteSerializer,
     QuoteSerializer,
     SubscribeSerializer,
     WorkspaceCreateSerializer,
@@ -146,6 +148,33 @@ class WorkspaceCreateView(APIView):
                 },
                 "role": membership.role if membership else "owner",
                 "subscription": subscription,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class MemberListCreateView(TenantMixin, APIView):
+    def get(self, request):
+        tenant = self.get_tenant()
+        return Response({"results": MembershipService().list_members(tenant)})
+
+    def post(self, request):
+        serializer = MemberInviteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        membership = MembershipService().invite_member(
+            tenant=self.get_tenant(),
+            actor=request.user,
+            email=serializer.validated_data["email"],
+            role=serializer.validated_data["role"],
+        )
+        return Response(
+            {
+                "member": {
+                    "user_id": str(membership.user_id),
+                    "email": membership.user.email,
+                    "full_name": membership.user.full_name,
+                    "role": membership.role,
+                }
             },
             status=status.HTTP_201_CREATED,
         )

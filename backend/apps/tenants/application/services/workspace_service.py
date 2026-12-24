@@ -14,7 +14,12 @@ from apps.tenants.domain.plan_catalog import (
 )
 from apps.tenants.infrastructure.models.membership import TenantMembership
 from apps.tenants.infrastructure.models.tenant import Tenant
-from core.domain.exceptions import ConflictError, EntityNotFoundError, ValidationError
+from core.domain.exceptions import (
+    ConflictError,
+    EntityNotFoundError,
+    PermissionDeniedError,
+    ValidationError,
+)
 
 
 class WorkspaceService:
@@ -160,6 +165,8 @@ class SubscriptionService:
 
         trial_expired = self.trial_expired(tenant)
         paid_expired = self.paid_period_expired(tenant)
+        if paid_expired:
+            self.ensure_renewal_payment(tenant)
         pending = self.get_pending_payment(tenant)
         is_active = bool(tenant.is_active) and not trial_expired and not paid_expired
         return {
@@ -226,6 +233,23 @@ class SubscriptionService:
         if tenant.paid_until is None:
             return False
         return timezone.now() >= tenant.paid_until
+
+    def ensure_renewal_payment(self, tenant: Tenant):
+        if not self.paid_period_expired(tenant):
+            return self.get_pending_payment(tenant)
+        pending = self.get_pending_payment(tenant)
+        if pending:
+            return pending
+        try:
+            quote = self.quote(
+                plan_code=tenant.plan,
+                monitored_seats=tenant.monitored_seats or 1,
+                feature_codes=tenant.selected_features or [],
+            )
+        except ValidationError:
+            return None
+        self._replace_pending_payment(tenant, quote)
+        return self.get_pending_payment(tenant)
 
     def get_pending_payment(self, tenant: Tenant):
         from apps.tenants.infrastructure.models.billing import SubscriptionPayment
@@ -438,3 +462,64 @@ class SubscriptionService:
                 "These features are not included in the current package: "
                 + ", ".join(blocked)
             )
+
+
+class MembershipService:
+    MANAGE_ROLES = (
+        TenantMembership.Role.OWNER,
+        TenantMembership.Role.ADMIN,
+    )
+    INVITE_ROLES = (
+        TenantMembership.Role.ADMIN,
+        TenantMembership.Role.MONITOR,
+        TenantMembership.Role.VIEWER,
+    )
+
+    def list_members(self, tenant: Tenant) -> list[dict]:
+        rows = tenant.memberships.select_related("user").order_by("created_at")
+        return [
+            {
+                "user_id": str(row.user_id),
+                "email": row.user.email,
+                "full_name": row.user.full_name,
+                "role": row.role,
+            }
+            for row in rows
+        ]
+
+    def invite_member(self, *, tenant: Tenant, actor: User, email: str, role: str) -> TenantMembership:
+        actor_membership = TenantMembership.objects.filter(user=actor, tenant=tenant).first()
+        if not actor_membership or actor_membership.role not in self.MANAGE_ROLES:
+            raise PermissionDeniedError("Only workspace owners or admins can invite members")
+
+        SubscriptionService().require_monitoring(tenant)
+        cleaned_email = (email or "").strip().lower()
+        if not cleaned_email:
+            raise ValidationError("Email is required")
+        if role not in self.INVITE_ROLES:
+            raise ValidationError("Role must be admin, monitor, or viewer")
+
+        plan = get_plan(tenant.plan) or get_plan(Tenant.Plan.FREE)
+        member_count = TenantMembership.objects.filter(tenant=tenant).count()
+        max_members = plan.max_members if plan else 2
+        if member_count >= max_members:
+            raise ValidationError(
+                f"{plan.name if plan else tenant.plan} allows up to {max_members} workspace members"
+            )
+
+        invitee = User.objects.filter(email=cleaned_email, is_active=True).first()
+        if not invitee:
+            raise ValidationError("That email does not have an account yet")
+        existing = (
+            TenantMembership.objects.filter(user=invitee, tenant__is_active=True)
+            .exclude(tenant__slug__startswith=WorkspaceService.STAGING_SLUG_PREFIX)
+            .first()
+        )
+        if existing:
+            raise ConflictError("That user already belongs to a workspace")
+
+        return TenantMembership.objects.create(
+            tenant=tenant,
+            user=invitee,
+            role=role,
+        )
