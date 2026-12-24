@@ -207,6 +207,14 @@ class TestPackaging:
         _auth(api_client, data["tokens"])
         response = api_client.get(reverse("event-list"))
         assert response.status_code == status.HTTP_400_BAD_REQUEST
+        devices = api_client.get(reverse("device-list"))
+        assert devices.status_code == status.HTTP_400_BAD_REQUEST
+        audit = api_client.get(reverse("audit-list"))
+        assert audit.status_code == status.HTTP_400_BAD_REQUEST
+        zones = api_client.get(reverse("safe-zone-list"))
+        assert zones.status_code == status.HTTP_400_BAD_REQUEST
+        keywords = api_client.get(reverse("keyword-list"))
+        assert keywords.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_catalog_cache_avoids_repeat_subscription_queries(self, api_client):
         data = _register(api_client, "cache@example.com", "Cache Org")

@@ -9,7 +9,11 @@ from apps.accounts.infrastructure.models.user import User
 from apps.audit.application.services.audit_service import AuditService
 from apps.devices.application.services.safe_zone_service import MANAGE_ROLES
 from apps.devices.infrastructure.models.device import Device, WatchlistKeyword
-from apps.tenants.application.services.workspace_service import WorkspaceService
+from apps.tenants.application.services.workspace_service import (
+    SubscriptionService,
+    WorkspaceService,
+)
+from apps.tenants.infrastructure.models.tenant import Tenant
 from apps.tenants.infrastructure.models.membership import TenantMembership
 from core.domain.exceptions import (
     EntityNotFoundError,
@@ -35,6 +39,8 @@ class KeywordService:
             or WorkspaceService.is_staging_tenant(membership.tenant)
         )
         if monitored_elsewhere:
+            for tenant in Tenant.objects.filter(id__in=owned_tenant_ids):
+                SubscriptionService().require_monitoring(tenant)
             return (
                 WatchlistKeyword.objects.filter(tenant_id__in=owned_tenant_ids)
                 .select_related("created_by")
@@ -46,6 +52,7 @@ class KeywordService:
             and membership.role in MANAGE_ROLES
             and not WorkspaceService.is_staging_tenant(membership.tenant)
         ):
+            SubscriptionService().require_monitoring(membership.tenant)
             return (
                 WatchlistKeyword.objects.filter(tenant=membership.tenant)
                 .select_related("created_by")
@@ -108,6 +115,7 @@ class KeywordService:
             raise PermissionDeniedError(
                 "Only workspace owners, admins or monitors can manage keywords"
             )
+        SubscriptionService().require_monitoring(membership.tenant)
         return membership
 
     def _clean_word(self, word: str) -> str:

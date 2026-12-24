@@ -21,6 +21,7 @@ from apps.devices.presentation.serializers.device_serializers import (
     SharingPauseSerializer,
     sharing_payload,
 )
+from apps.tenants.application.services.workspace_service import SubscriptionService
 from core.domain.exceptions import EntityNotFoundError
 
 
@@ -39,6 +40,7 @@ class DeviceListView(TenantMixin, generics.ListAPIView):
 
     def get_queryset(self):
         tenant = self.get_tenant()
+        SubscriptionService().require_monitoring(tenant)
         return (
             DeviceAccessService()
             .accessible_devices_qs(user=self.request.user, tenant=tenant)
@@ -139,6 +141,7 @@ class OwnedDeviceResumeView(APIView):
 class DeviceDetailView(TenantMixin, APIView):
     def get(self, request, device_id):
         tenant = self.get_tenant()
+        SubscriptionService().require_monitoring(tenant)
         device = DeviceAccessService().get_accessible_device(
             user=request.user, tenant=tenant, device_id=device_id
         )

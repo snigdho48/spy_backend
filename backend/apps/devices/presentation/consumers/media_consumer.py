@@ -79,6 +79,14 @@ class LiveMediaConsumer(AsyncWebsocketConsumer):
 
         role = await self._session_role(self.user)
         if role != "publisher":
+            try:
+                await self.send(
+                    text_data=json.dumps(
+                        {"type": "media.closed", "reason": "not_allowed"}
+                    )
+                )
+            except Exception:
+                pass
             await self.close(code=4003)
             return
 
@@ -171,6 +179,13 @@ class LiveMediaConsumer(AsyncWebsocketConsumer):
         if not consent or not needed.issubset(set(consent.scopes or [])):
             return None
         if SharingPauseService().get_active_pause(device):
+            return None
+        from apps.tenants.application.services.workspace_service import SubscriptionService
+        from core.domain.exceptions import ValidationError
+
+        try:
+            SubscriptionService().ensure_features_allowed(device.tenant, list(needed))
+        except ValidationError:
             return None
 
         if device.owner_id == user.id:

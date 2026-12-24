@@ -6,6 +6,7 @@ from rest_framework.test import APIClient
 from apps.audit.infrastructure.models.audit_log import AuditLog
 from apps.devices.infrastructure.models.screen_share import ScreenShareSession
 from apps.tenants.infrastructure.models.membership import TenantMembership
+from apps.tenants.infrastructure.models.tenant import Tenant
 
 
 @pytest.fixture
@@ -467,6 +468,48 @@ class TestScreenShareConsumer:
             closed = json.loads(await communicator.receive_from())
             assert closed["type"] == "screen.closed"
             assert closed["reason"] == "consent_revoked"
+            try:
+                await communicator.receive_output(timeout=1)
+            except Exception:
+                pass
+            await communicator.disconnect()
+
+        asyncio.run(_run())
+        assert ScreenShareSession.objects.get(pk=session_id).status == "ended"
+
+    def test_expired_trial_closes_live_screen_stream(self, api_client):
+        monitored, monitor, _device_id, session_id = self._setup_active_session(
+            api_client,
+            "scr-ws-exp-kid@example.com",
+            "scr-ws-exp-parent@example.com",
+            "fp-scr-ws-exp",
+        )
+        token = monitored["tokens"]["access"]
+
+        async def _run():
+            communicator = WebsocketCommunicator(
+                application, _ws_path(session_id, token)
+            )
+            connected, _ = await communicator.connect()
+            assert connected is True
+            ready = json.loads(await communicator.receive_from())
+            assert ready["type"] == "screen.ready"
+
+            def _expire():
+                tenant = Tenant.objects.get(pk=monitor["tenant"]["id"])
+                tenant.trial_ends_at = timezone.now()
+                tenant.save(update_fields=["trial_ends_at", "updated_at"])
+
+            await sync_to_async(_expire)()
+            await communicator.send_to(
+                text_data=json.dumps({"type": "screen.frame", "data": "abc"})
+            )
+            output = await communicator.receive_output(timeout=1)
+            if output["type"] == "websocket.send":
+                closed = json.loads(output["text"])
+                assert closed["type"] == "screen.closed"
+            else:
+                assert output["type"] == "websocket.close"
             try:
                 await communicator.receive_output(timeout=1)
             except Exception:

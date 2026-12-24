@@ -93,9 +93,17 @@ class ScreenShareConsumer(AsyncWebsocketConsumer):
         if len(text_data) > MAX_FRAME_BYTES:
             return
 
-        # Defence in depth: re-gate consent / pause / open on every publish.
+        # Defence in depth: re-gate consent / pause / billing / open on every publish.
         role = await self._session_role(self.user)
         if role != "publisher":
+            try:
+                await self.send(
+                    text_data=json.dumps(
+                        {"type": "screen.closed", "reason": "not_allowed"}
+                    )
+                )
+            except Exception:
+                pass
             await self.close(code=4003)
             return
 
@@ -249,6 +257,8 @@ class ScreenShareConsumer(AsyncWebsocketConsumer):
             return None
         if SharingPauseService().get_active_pause(device):
             return None
+        if not self._package_allows(device, [SCREEN_SCOPE]):
+            return None
 
         if device.owner_id == user.id:
             if session.status != ScreenShareSession.Status.ACTIVE:
@@ -289,9 +299,21 @@ class ScreenShareConsumer(AsyncWebsocketConsumer):
             return False
         if SharingPauseService().get_active_pause(device):
             return False
+        if not self._package_allows(device, [SCREEN_SCOPE]):
+            return False
         if device.owner_id == self.user.id:
             return False
         membership = TenantMembership.objects.filter(
             user=self.user, tenant_id=session.tenant_id
         ).first()
         return bool(membership and membership.role in MONITOR_ROLES)
+
+    def _package_allows(self, device, scopes: list[str]) -> bool:
+        from apps.tenants.application.services.workspace_service import SubscriptionService
+        from core.domain.exceptions import ValidationError
+
+        try:
+            SubscriptionService().ensure_features_allowed(device.tenant, scopes)
+        except ValidationError:
+            return False
+        return True

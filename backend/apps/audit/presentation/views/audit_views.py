@@ -2,6 +2,7 @@ from rest_framework import generics, serializers
 
 from apps.accounts.application.services.auth_service import AuthenticationService
 from apps.audit.infrastructure.models.audit_log import AuditLog
+from apps.tenants.application.services.workspace_service import SubscriptionService
 from apps.tenants.infrastructure.models.membership import TenantMembership
 from core.domain.exceptions import EntityNotFoundError, PermissionDeniedError
 
@@ -44,6 +45,7 @@ class AuditLogListView(generics.ListAPIView):
                 "Only workspace owners, admins or monitors can view the audit log"
             )
         tenant = membership.tenant
+        SubscriptionService().require_monitoring(tenant)
 
         qs = AuditLog.objects.filter(tenant=tenant).select_related("actor")
         actor_id = self.request.query_params.get("actor_id")
