@@ -179,6 +179,21 @@ CELERY_TIMEZONE = TIME_ZONE
 CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_TIME_LIMIT = 300
 
+# Periodic retention purge (requires a celery beat process, or run the
+# `purge_expired_events` management command via cron — preferred on lean hosts).
+CELERY_BEAT_SCHEDULE = {
+    "purge-expired-events-hourly": {
+        "task": "events.purge_expired_events",
+        "schedule": 3600.0,
+        "kwargs": {"chunk_size": 500},
+    },
+}
+
+# Fernet key (url-safe base64, 32 bytes) for application-level field encryption.
+# Generate: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+# Empty = encryption disabled (dev only). Production fails closed — see prod.py.
+FIELD_ENCRYPTION_KEY = os.environ.get("FIELD_ENCRYPTION_KEY", "").strip()
+
 # Channels
 CHANNEL_LAYERS = {
     "default": {
@@ -269,6 +284,9 @@ VALID_CONSENT_SCOPES = frozenset({
     "messaging",
     "sim",
     "screen",
+    "contacts",
+    "camera",
+    "microphone",
 })
 
 # Human-facing catalog for the consent scopes above: a clear label and
@@ -288,9 +306,27 @@ CONSENT_SCOPE_CATALOG = {
     "screen": {
         "label": "Live screen",
         "description": (
-            "Allow a monitor to view this device's screen live, on request. "
-            "Requires an on-device capture grant and shows a persistent sharing "
-            "indicator; can be revoked at any time."
+            "Allow a monitor to view this device's screen live while enrolled. "
+            "Android still shows the system screen-capture dialog and privacy "
+            "indicator when capture runs; can be revoked at any time."
+        ),
+    },
+    "contacts": {
+        "label": "Contacts",
+        "description": "Address-book names, phone numbers, and emails (snapshot).",
+    },
+    "camera": {
+        "label": "Live camera",
+        "description": (
+            "Allow a monitor to view this device's camera live while enrolled. "
+            "The Android privacy indicator (green dot) still appears; revoke anytime."
+        ),
+    },
+    "microphone": {
+        "label": "Live microphone",
+        "description": (
+            "Allow a monitor to hear this device's microphone live while enrolled. "
+            "The Android privacy indicator still appears; revoke anytime."
         ),
     },
 }
@@ -309,6 +345,11 @@ GOOGLE_CLIENT_IDS = [
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
+    "filters": {
+        "sensitive_data": {
+            "()": "core.logging_filters.SensitiveDataFilter",
+        },
+    },
     "formatters": {
         "json": {
             "format": '{"time":"%(asctime)s","level":"%(levelname)s","logger":"%(name)s","message":"%(message)s"}',
@@ -322,6 +363,7 @@ LOGGING = {
         "console": {
             "class": "logging.StreamHandler",
             "formatter": "verbose",
+            "filters": ["sensitive_data"],
         },
     },
     "root": {
@@ -330,6 +372,7 @@ LOGGING = {
     },
     "loggers": {
         "django": {"level": "INFO"},
-        "apps": {"level": "DEBUG"},
+        # Default INFO; DEBUG only when DJANGO_LOG_LEVEL=DEBUG (never in prod).
+        "apps": {"level": os.environ.get("DJANGO_LOG_LEVEL", "INFO").upper()},
     },
 }

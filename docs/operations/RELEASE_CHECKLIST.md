@@ -2,7 +2,7 @@
 
 Concrete, repo-specific steps before a production cut. Mark owner decisions as **TODO(user)**. Do not commit secrets, `.env`, or keystores.
 
-Related: [DEPLOYMENT_PLAN.md](architecture/DEPLOYMENT_PLAN.md), [SECURITY_MODEL.md](architecture/SECURITY_MODEL.md), [API_DESIGN.md](architecture/API_DESIGN.md).
+Related: [DEPLOYMENT_PLAN.md](../architecture/DEPLOYMENT_PLAN.md), [SECURITY_MODEL.md](../architecture/SECURITY_MODEL.md), [API_DESIGN.md](../architecture/API_DESIGN.md).
 
 ---
 
@@ -19,7 +19,7 @@ Related: [DEPLOYMENT_PLAN.md](architecture/DEPLOYMENT_PLAN.md), [SECURITY_MODEL.
 
 ### Database (MySQL)
 
-- [ ] **TODO(user):** Configure automated MySQL backups (full + restore drill). Compose alone is not a backup plan.
+- [ ] **TODO(user):** Schedule automated MariaDB backups and a restore drill. See [BACKUPS.md](./BACKUPS.md) and `scripts/backup-mariadb.sh` (mysqldump/mariadb-dump cron pattern).
 - [ ] Run migrations on the production DB before traffic:  
   `python manage.py migrate` (from `backend/`, prod settings + credentials).
 - [ ] Confirm migrations through devices `0005_device_photo_url` (and earlier pause / safe zone / keyword) are applied.
@@ -36,6 +36,10 @@ Related: [DEPLOYMENT_PLAN.md](architecture/DEPLOYMENT_PLAN.md), [SECURITY_MODEL.
 - [ ] Liveness probe: `GET /health/live/`
 - [ ] Readiness probe: `GET /health/ready/` (DB reachable)
 - [ ] Optional: `GET /health/` as documented in compose / deployment plan
+
+### Django admin
+
+Staff sign in at `/admin/` (`python manage.py createsuperuser` prompts for email, the user model's `USERNAME_FIELD`). Concrete models in accounts, tenants, devices, events, and audit are registered on the default admin site with changelist filters and search. Password updates go through Django's admin password form. Refresh-token ids, pairing codes and tokens, and password hashes stay off changelist columns; device events and audit logs are inspect-only so operators can read payloads and metadata without rewriting history.
 
 ### Logs and audit retention
 
@@ -108,8 +112,9 @@ flutter build appbundle \
 - [ ] Run security tests from `backend/`:
 
 ```powershell
-cd D:\Spy_LOve\backend
-..\venv\Scripts\python.exe manage.py test tests.test_security_hardening tests.test_api_contract --settings=config.settings.test
+# from the repository root; settings come from backend/pytest.ini
+cd backend
+..\venv\Scripts\python.exe -m pytest tests/security tests/api
 ```
 
 - [ ] Confirm `photo_url` / `contact_photo_url` are https-only and the **server never fetches** those URLs (SSRF avoidance).
