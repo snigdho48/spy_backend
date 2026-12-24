@@ -144,6 +144,27 @@ class TestConsentScopeRejection:
         assert response.data["rejected"] == 1
         assert "sms" in response.data["errors"][0]["message"]
 
+    def test_ingest_rejects_unknown_event_type(self, api_client):
+        data, device = self._device_with_scopes(api_client, ["location"])
+        _auth(api_client, data["tokens"])
+        response = api_client.post(
+            reverse("event-ingest"),
+            {
+                "device_id": str(device.id),
+                "events": [
+                    {
+                        "event_type": "screen.frame",
+                        "payload": {"image": "abc"},
+                        "idempotency_key": "sec-unknown-1",
+                    }
+                ],
+            },
+            format="json",
+        )
+        assert response.status_code == status.HTTP_202_ACCEPTED
+        assert response.data["accepted"] == 0
+        assert response.data["rejected"] == 1
+
 class TestWebSocketConsumerHelpers:
     """DB-free checks of token preference and delivery filtering."""
 

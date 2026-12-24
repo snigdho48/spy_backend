@@ -83,6 +83,10 @@ class DevicePairingService:
         invalid_scopes = set(consent_scopes) - settings.VALID_CONSENT_SCOPES
         if invalid_scopes:
             raise ValidationError(f"Invalid consent scopes: {', '.join(invalid_scopes)}")
+        if consent_version != settings.CONSENT_VERSION:
+            raise ValidationError(
+                f"Unsupported consent version: {consent_version}"
+            )
 
         normalized_code = normalize_pairing_code(pairing_code)
         pairing = (
@@ -110,13 +114,21 @@ class DevicePairingService:
             device = pairing.device
 
             if device.tenant_id != tenant.id:
-                if Device.objects.filter(
-                    tenant=tenant,
-                    device_fingerprint=device.device_fingerprint,
-                ).exclude(pk=device.pk).exists():
-                    raise ValidationError(
-                        "This device is already registered in your workspace"
+                existing = (
+                    Device.objects.filter(
+                        tenant=tenant,
+                        device_fingerprint=device.device_fingerprint,
                     )
+                    .exclude(pk=device.pk)
+                    .first()
+                )
+                if existing:
+                    if existing.status == Device.Status.REVOKED:
+                        existing.delete()
+                    else:
+                        raise ValidationError(
+                            "This device is already registered in your workspace"
+                        )
                 device.tenant = tenant
                 pairing.tenant = tenant
 
@@ -291,7 +303,7 @@ class ConsentService:
         prefix = event_type.split(".")[0]
         required_scope = scope_map.get(prefix)
         if not required_scope:
-            return
+            raise ValidationError(f"Unsupported event_type: {event_type}")
 
         if consent is None:
             consent = self.get_active_consent(device)

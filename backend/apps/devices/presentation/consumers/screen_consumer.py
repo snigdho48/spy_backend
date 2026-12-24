@@ -181,6 +181,8 @@ class ScreenShareConsumer(AsyncWebsocketConsumer):
             return None
 
         if device.owner_id == user.id:
+            if session.status != ScreenShareSession.Status.ACTIVE:
+                return None
             return "publisher"
         membership = TenantMembership.objects.filter(
             user=user, tenant_id=session.tenant_id

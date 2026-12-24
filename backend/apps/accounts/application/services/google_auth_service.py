@@ -57,6 +57,8 @@ class GoogleAuthService:
 
         if not provider_uid or not email:
             raise ValidationError("Google account must include email")
+        if payload.get("email_verified") is False:
+            raise ValidationError("Google account email is not verified")
 
         social = (
             SocialAccount.objects.select_related("user")
@@ -103,6 +105,8 @@ class GoogleAuthService:
 
         if not provider_uid or not email:
             raise ValidationError("Google account must include email")
+        if payload.get("email_verified") is False:
+            raise ValidationError("Google account email is not verified")
         if email != user.email.lower():
             raise ValidationError("Google email must match your account email")
 

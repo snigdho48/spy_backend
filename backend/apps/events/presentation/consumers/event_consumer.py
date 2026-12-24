@@ -10,6 +10,7 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 
 from apps.devices.infrastructure.models.device import Device
+from apps.tenants.application.services.workspace_service import WorkspaceService
 
 User = get_user_model()
 
@@ -159,6 +160,7 @@ class EventStreamConsumer(AsyncWebsocketConsumer):
         membership = (
             user.tenant_memberships.select_related("tenant")
             .filter(tenant__is_active=True)
+            .exclude(tenant__slug__startswith=WorkspaceService.STAGING_SLUG_PREFIX)
             .order_by("created_at")
             .first()
         )

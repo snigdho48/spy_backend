@@ -1,5 +1,5 @@
-from django.db import connection
 from django.core.cache import cache
+from django.db import connection
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -17,10 +17,10 @@ class HealthView(APIView):
         except Exception:
             pass
 
-        redis_ok = cache.set("health_check", "1", timeout=5) is not False
+        redis_ok = False
         try:
-            cache.get("health_check")
-            redis_ok = True
+            cache.set("health_check", "1", timeout=5)
+            redis_ok = cache.get("health_check") == "1"
         except Exception:
             redis_ok = False
 

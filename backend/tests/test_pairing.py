@@ -83,3 +83,84 @@ class TestCrossAccountPairing:
 
         device = Device.objects.get(name="Kid Phone")
         assert str(device.tenant_id) == str(monitor_data["tenant"]["id"])
+
+    def test_repair_after_disconnect_reuses_fingerprint(self, api_client):
+        monitored = _register(api_client, "repair-kid@example.com", "Kid Repair")
+        monitor = _register(api_client, "repair-parent@example.com", "Family Repair")
+
+        _auth(api_client, monitored["tokens"])
+        first = api_client.post(
+            reverse("device-pair-initiate"),
+            {
+                "device_name": "Kid Phone",
+                "platform": "android",
+                "device_fingerprint": "fp-repair-1",
+            },
+            format="json",
+        )
+        _auth(api_client, monitor["tokens"])
+        complete = api_client.post(
+            reverse("device-pair-complete"),
+            {
+                "pairing_code": first.data["pairing_code"],
+                "consent_scopes": ["location"],
+                "consent_version": "1.0.0",
+            },
+            format="json",
+        )
+        assert complete.status_code == status.HTTP_201_CREATED
+        device_id = complete.data["device"]["id"]
+
+        disconnect = api_client.post(
+            reverse("device-disconnect", kwargs={"device_id": device_id}),
+            format="json",
+        )
+        assert disconnect.status_code == status.HTTP_200_OK
+
+        _auth(api_client, monitored["tokens"])
+        second = api_client.post(
+            reverse("device-pair-initiate"),
+            {
+                "device_name": "Kid Phone",
+                "platform": "android",
+                "device_fingerprint": "fp-repair-1",
+            },
+            format="json",
+        )
+        _auth(api_client, monitor["tokens"])
+        repaired = api_client.post(
+            reverse("device-pair-complete"),
+            {
+                "pairing_code": second.data["pairing_code"],
+                "consent_scopes": ["location", "battery"],
+                "consent_version": "1.0.0",
+            },
+            format="json",
+        )
+        assert repaired.status_code == status.HTTP_201_CREATED
+        assert repaired.data["device"]["status"] == "active"
+
+    def test_complete_rejects_unsupported_consent_version(self, api_client):
+        monitored = _register(api_client, "ver-kid@example.com", "Kid Ver")
+        monitor = _register(api_client, "ver-parent@example.com", "Family Ver")
+        _auth(api_client, monitored["tokens"])
+        initiate = api_client.post(
+            reverse("device-pair-initiate"),
+            {
+                "device_name": "Kid Phone",
+                "platform": "android",
+                "device_fingerprint": "fp-ver-1",
+            },
+            format="json",
+        )
+        _auth(api_client, monitor["tokens"])
+        complete = api_client.post(
+            reverse("device-pair-complete"),
+            {
+                "pairing_code": initiate.data["pairing_code"],
+                "consent_scopes": ["location"],
+                "consent_version": "9.9.9",
+            },
+            format="json",
+        )
+        assert complete.status_code == status.HTTP_400_BAD_REQUEST

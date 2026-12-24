@@ -1,0 +1,13 @@
+.git
+**/.git
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/node_modules
+venv
+backend/.env
+spy_love/.dart_tool
+spy_love/build
+spy_love/.idea
+**/*.pyc

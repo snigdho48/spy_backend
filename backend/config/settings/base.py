@@ -239,7 +239,13 @@ SPECTACULAR_SETTINGS = {
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
+    # Dev/test keep docs public. Production overrides this to IsAdminUser.
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
 }
+
+# Optional scrape token for /metrics. Empty keeps the endpoint open so local
+# Prometheus can scrape without extra config. Set this in any shared host.
+METRICS_TOKEN = os.environ.get("METRICS_TOKEN", "")
 
 # Env-driven (CSV of full origins, e.g. https://app.example.com). Empty = no
 # cross-origin browser access. Dev-only allow-all lives in settings/dev.py.

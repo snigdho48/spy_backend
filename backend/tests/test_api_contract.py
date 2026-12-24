@@ -49,7 +49,15 @@ class TestFlutterApiContract:
         }
         assert set(data["auth_methods"]) >= {"has_password", "has_google"}
 
-        _auth(api_client, data["tokens"])
+        refresh = api_client.post(
+            reverse("auth-token-refresh"),
+            {"refresh": data["tokens"]["refresh"]},
+            format="json",
+        )
+        assert refresh.status_code == status.HTTP_200_OK
+        assert set(refresh.data) >= {"access", "refresh"}
+
+        _auth(api_client, refresh.data)
         me = api_client.get(reverse("auth-me"))
         assert me.status_code == status.HTTP_200_OK
         assert me.data["user"]["email"] == "monitor@example.com"
