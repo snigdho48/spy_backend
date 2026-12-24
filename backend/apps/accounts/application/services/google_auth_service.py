@@ -1,8 +1,10 @@
 import uuid
 from dataclasses import dataclass
+from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 from django.utils.text import slugify
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
@@ -10,6 +12,7 @@ from google.oauth2 import id_token
 from apps.accounts.application.services.auth_service import RegistrationResult
 from apps.accounts.infrastructure.models.social_account import SocialAccount
 from apps.accounts.infrastructure.models.user import User
+from apps.tenants.domain.plan_catalog import free_feature_codes
 from apps.tenants.infrastructure.models.membership import TenantMembership
 from apps.tenants.infrastructure.models.tenant import Tenant
 from core.domain.exceptions import ConflictError, ValidationError
@@ -163,6 +166,10 @@ class GoogleAuthService:
             id=uuid.uuid4(),
             name=tenant_name,
             slug=slug,
+            plan=Tenant.Plan.FREE,
+            monitored_seats=1,
+            selected_features=free_feature_codes(),
+            trial_ends_at=timezone.now() + timedelta(days=30),
         )
 
     def _build_result(self, user: User, *, is_new_user: bool) -> GoogleAuthResult:

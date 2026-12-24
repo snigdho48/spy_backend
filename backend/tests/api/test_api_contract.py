@@ -66,7 +66,7 @@ class TestFlutterApiContract:
 
         plans = api_client.get(reverse("subscription-plans"))
         assert plans.status_code == status.HTTP_200_OK
-        assert len(plans.data["plans"]) >= 3
+        assert len(plans.data["plans"]) >= 4
         plan = plans.data["plans"][0]
         assert set(plan) >= {
             "code",
@@ -77,11 +77,21 @@ class TestFlutterApiContract:
             "event_retention_days",
             "features",
         }
+        assert {p["code"] for p in plans.data["plans"]} >= {
+            "free",
+            "personal",
+            "family",
+            "distributor",
+        }
+        assert plans.data["features"]
 
         current = api_client.get(reverse("subscription-current"))
         assert current.status_code == status.HTTP_200_OK
         assert current.data["needs_workspace"] is False
-        assert current.data["subscription"]["max_devices"] == 2
+        assert current.data["subscription"]["max_devices"] == 1
+        assert current.data["subscription"]["monitored_seats"] == 1
+        assert current.data["subscription"]["trial_expired"] is False
+        assert "location" in current.data["subscription"]["features"]
 
     def test_pairing_devices_events_and_audit(self, api_client):
         monitored = _register(api_client, "kid@example.com", "Kid")

@@ -7,3 +7,13 @@ class WorkspaceCreateSerializer(serializers.Serializer):
 
 class SubscribeSerializer(serializers.Serializer):
     plan_code = serializers.CharField(max_length=32)
+    monitored_seats = serializers.IntegerField(required=False, min_value=1, default=1)
+    feature_codes = serializers.ListField(
+        child=serializers.CharField(max_length=32),
+        required=False,
+        default=list,
+    )
+
+
+class QuoteSerializer(SubscribeSerializer):
+    pass

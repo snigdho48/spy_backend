@@ -13,6 +13,7 @@ urlpatterns = [
     path("health/ready/", ReadyView.as_view(), name="health-ready"),
     path("api/v1/auth/", include("apps.accounts.presentation.urls")),
     path("api/v1/subscriptions/", include("apps.tenants.presentation.urls")),
+    path("api/v1/admin/", include("apps.tenants.presentation.admin_urls")),
     path("api/v1/devices/", include("apps.devices.presentation.urls")),
     path("api/v1/events/", include("apps.events.presentation.urls")),
     path("api/v1/audit/", include("apps.audit.presentation.urls")),

@@ -7,8 +7,14 @@ from apps.tenants.application.services.workspace_service import (
     SubscriptionService,
     WorkspaceService,
 )
-from apps.tenants.domain.plan_catalog import list_plans, plan_to_dict
+from apps.tenants.domain.plan_catalog import (
+    feature_to_dict,
+    list_features,
+    list_plans,
+    plan_to_dict,
+)
 from apps.tenants.presentation.serializers.tenant_serializers import (
+    QuoteSerializer,
     SubscribeSerializer,
     WorkspaceCreateSerializer,
 )
@@ -34,7 +40,15 @@ class TenantMixin:
 class PlanListView(APIView):
     def get(self, request):
         plans = [plan_to_dict(p) for p in list_plans()]
-        return Response({"plans": plans})
+        features = [feature_to_dict(f) for f in list_features()]
+        return Response(
+            {
+                "plans": plans,
+                "features": features,
+                "billing_interval": "month",
+                "price_formula": "(package_price_per_user + selected_feature_prices) * monitored_users",
+            }
+        )
 
 
 class CurrentSubscriptionView(APIView):
@@ -66,6 +80,18 @@ class CurrentSubscriptionView(APIView):
         )
 
 
+class QuoteView(APIView):
+    def post(self, request):
+        serializer = QuoteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        quote = SubscriptionService().quote(
+            plan_code=serializer.validated_data["plan_code"],
+            monitored_seats=serializer.validated_data.get("monitored_seats", 1),
+            feature_codes=serializer.validated_data.get("feature_codes") or [],
+        )
+        return Response({"quote": quote})
+
+
 class SubscribeView(TenantMixin, APIView):
     # TODO(billing): there is no payment integration yet. Plan changes are
     # restricted to workspace owners/admins; add checkout/payment verification
@@ -89,6 +115,8 @@ class SubscribeView(TenantMixin, APIView):
         tenant = SubscriptionService().subscribe(
             tenant=tenant,
             plan_code=serializer.validated_data["plan_code"],
+            monitored_seats=serializer.validated_data.get("monitored_seats", 1),
+            feature_codes=serializer.validated_data.get("feature_codes") or [],
         )
         subscription = SubscriptionService().get_tenant_subscription(tenant)
         return Response({"subscription": subscription})

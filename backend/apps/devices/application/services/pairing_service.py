@@ -108,6 +108,7 @@ class DevicePairingService:
             raise PermissionDeniedError("Insufficient permissions to complete pairing")
 
         SubscriptionService().ensure_tenant_can_add_device(tenant)
+        SubscriptionService().ensure_features_allowed(tenant, consent_scopes)
 
         ctx = get_audit_context()
         with transaction.atomic():

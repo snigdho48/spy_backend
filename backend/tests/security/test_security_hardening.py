@@ -48,7 +48,13 @@ class TestSubscribeRoleGate:
         _auth(api_client, data["tokens"])
 
         response = api_client.post(
-            reverse("subscription-subscribe"), {"plan_code": "pro"}, format="json"
+            reverse("subscription-subscribe"),
+            {
+                "plan_code": "personal",
+                "monitored_seats": 2,
+                "feature_codes": ["location"],
+            },
+            format="json",
         )
         assert response.status_code == status.HTTP_403_FORBIDDEN
         assert response.data["error"]["code"] == "forbidden"
@@ -60,10 +66,17 @@ class TestSubscribeRoleGate:
         _auth(api_client, data["tokens"])
 
         response = api_client.post(
-            reverse("subscription-subscribe"), {"plan_code": "pro"}, format="json"
+            reverse("subscription-subscribe"),
+            {
+                "plan_code": "personal",
+                "monitored_seats": 2,
+                "feature_codes": ["location", "battery"],
+            },
+            format="json",
         )
         assert response.status_code == status.HTTP_200_OK
-        assert response.data["subscription"]["plan_code"] == "pro"
+        assert response.data["subscription"]["plan_code"] == "personal"
+        assert response.data["subscription"]["monitored_seats"] == 2
 
 
 @pytest.mark.django_db
