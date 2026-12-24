@@ -61,8 +61,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           <button
             className="linkish"
             onClick={() => {
-              logout();
-              router.replace("/login");
+              void logout().finally(() => router.replace("/login"));
             }}
           >
             Sign out

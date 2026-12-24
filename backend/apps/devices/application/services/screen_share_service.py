@@ -13,6 +13,7 @@ from apps.devices.application.services.pairing_service import ConsentService
 from apps.devices.application.services.sharing_pause_service import SharingPauseService
 from apps.devices.infrastructure.models.device import Device
 from apps.devices.infrastructure.models.screen_share import ScreenShareSession
+from apps.tenants.application.services.workspace_service import SubscriptionService
 from apps.tenants.infrastructure.models.membership import TenantMembership
 from apps.tenants.infrastructure.models.tenant import Tenant
 from core.domain.exceptions import (
@@ -58,6 +59,7 @@ class ScreenShareService:
             raise ConsentRequiredError(
                 "Device has not granted 'screen' consent scope"
             )
+        SubscriptionService().ensure_features_allowed(device.tenant, [SCREEN_SCOPE])
 
     def _require_not_paused(self, device: Device) -> None:
         if SharingPauseService().get_active_pause(device):
@@ -104,6 +106,7 @@ class ScreenShareService:
         )
         if not session:
             raise EntityNotFoundError("Screen share session not found")
+        SubscriptionService().require_monitoring(session.tenant)
         device = session.device
         if device.owner_id == user.id:
             return session

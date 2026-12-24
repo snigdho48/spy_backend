@@ -18,6 +18,7 @@ from apps.events.presentation.serializers.event_serializers import (
     DeviceEventSerializer,
     EventBatchSerializer,
 )
+from apps.tenants.application.services.workspace_service import SubscriptionService
 from core.domain.exceptions import EntityNotFoundError, ValidationError
 
 
@@ -32,6 +33,7 @@ class TenantMixin:
             self._cached_tenant = auth.get_user_tenant(self.request.user)
         if not self._cached_tenant:
             raise EntityNotFoundError("No active tenant membership")
+        SubscriptionService().require_monitoring(self._cached_tenant)
         return self._cached_tenant
 
 

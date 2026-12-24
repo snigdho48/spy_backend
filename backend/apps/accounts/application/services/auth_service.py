@@ -1,14 +1,13 @@
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
-
 from django.contrib.auth import authenticate
 from django.db import transaction
 from django.utils import timezone
 from django.utils.text import slugify
 
 from apps.accounts.infrastructure.models.user import User
+from apps.tenants.application.services.workspace_service import _free_trial_delta
 from apps.tenants.domain.plan_catalog import free_feature_codes
 from apps.tenants.infrastructure.models.membership import TenantMembership
 from apps.tenants.infrastructure.models.tenant import Tenant
@@ -60,7 +59,7 @@ class RegistrationService:
                 plan=Tenant.Plan.FREE,
                 monitored_seats=1,
                 selected_features=free_feature_codes(),
-                trial_ends_at=timezone.now() + timedelta(days=30),
+                trial_ends_at=timezone.now() + _free_trial_delta(),
             )
             TenantMembership.objects.create(
                 tenant=tenant,

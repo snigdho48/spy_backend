@@ -20,6 +20,7 @@ class Tenant(BaseModel):
     monitored_seats = models.PositiveIntegerField(default=1)
     selected_features = models.JSONField(default=list, blank=True)
     trial_ends_at = models.DateTimeField(null=True, blank=True)
+    paid_until = models.DateTimeField(null=True, blank=True)
     billing_interval = models.CharField(max_length=16, default="month")
 
     class Meta:

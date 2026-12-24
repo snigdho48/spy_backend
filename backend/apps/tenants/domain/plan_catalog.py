@@ -5,6 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
+from django.core.cache import cache
+
+_PLANS_CACHE_KEY = "spy_love:catalog:plans"
+_FEATURES_CACHE_KEY = "spy_love:catalog:features"
+_CATALOG_TTL_SECONDS = 300
+
+
+def invalidate_catalog_cache() -> None:
+    cache.delete_many([_PLANS_CACHE_KEY, _FEATURES_CACHE_KEY])
+
 
 def _money(value: float | int | str | Decimal) -> Decimal:
     return Decimal(str(value)).quantize(Decimal("0.01"))
@@ -233,38 +243,60 @@ def _feature_from_row(row) -> FeatureDefinition:
 
 
 def _db_plans() -> list[PlanDefinition] | None:
+    cached = cache.get(_PLANS_CACHE_KEY)
+    if isinstance(cached, dict) and "plans" in cached:
+        return cached["plans"]
     try:
         from apps.tenants.infrastructure.models.catalog import PackagePlan
 
         rows = list(PackagePlan.objects.all())
     except Exception:
         return None
-    if not rows:
-        return None
-    return [_plan_from_row(row) for row in rows]
+    plans = [_plan_from_row(row) for row in rows] if rows else None
+    cache.set(_PLANS_CACHE_KEY, {"plans": plans}, _CATALOG_TTL_SECONDS)
+    return plans
+
+
+def _db_catalog_ready() -> bool:
+    plans = _db_plans()
+    features = _db_features()
+    return plans is not None or features is not None
 
 
 def _db_features() -> list[FeatureDefinition] | None:
+    cached = cache.get(_FEATURES_CACHE_KEY)
+    if isinstance(cached, dict) and "features" in cached:
+        return cached["features"]
     try:
         from apps.tenants.infrastructure.models.catalog import PackageFeature
 
+        if not PackageFeature.objects.exists():
+            cache.set(_FEATURES_CACHE_KEY, {"features": None}, _CATALOG_TTL_SECONDS)
+            return None
         rows = list(PackageFeature.objects.filter(is_active_listing=True))
     except Exception:
         return None
-    if not rows:
-        return None
-    return [_feature_from_row(row) for row in rows]
+    features = [_feature_from_row(row) for row in rows]
+    cache.set(_FEATURES_CACHE_KEY, {"features": features}, _CATALOG_TTL_SECONDS)
+    return features
 
 
-def get_plan(code: str) -> PlanDefinition | None:
+def get_plan(code: str, *, listed_only: bool = False) -> PlanDefinition | None:
     resolved = resolve_plan_code(code)
     db_plans = _db_plans()
+    plan = None
     if db_plans is not None:
-        for plan in db_plans:
-            if plan.code == resolved:
-                return plan
+        for candidate in db_plans:
+            if candidate.code == resolved:
+                plan = candidate
+                break
+    else:
+        plan = PLAN_CATALOG.get(resolved)
+    if plan is None:
         return None
-    return PLAN_CATALOG.get(resolved)
+    if listed_only and not plan.is_active_listing:
+        return None
+    return plan
 
 
 def list_plans() -> list[PlanDefinition]:
@@ -284,6 +316,8 @@ def get_feature(code: str) -> FeatureDefinition | None:
     for feature in list_features():
         if feature.code == code:
             return feature
+    if _db_catalog_ready():
+        return None
     return FEATURE_CATALOG.get(code)
 
 
@@ -321,8 +355,9 @@ def quote_price(
     plan_code: str,
     monitored_seats: int,
     feature_codes: list[str],
+    listed_only: bool = True,
 ) -> dict:
-    plan = get_plan(plan_code)
+    plan = get_plan(plan_code, listed_only=listed_only)
     if not plan:
         raise ValueError(f"Unknown plan: {plan_code}")
 

@@ -91,3 +91,15 @@ td { padding: 12px 16px; border-top: 1px solid #f4f4f5; vertical-align: top; }
 .check input { width: auto; margin: 0; }
 .search { display: flex; gap: 8px; }
 .search input { width: 220px; margin: 0; }
+.stack { display: grid; gap: 16px; margin-top: 24px; }
+.feature-grid { display: grid; gap: 8px; margin-top: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.actions { display: flex; gap: 12px; align-items: center; margin-top: 16px; flex-wrap: wrap; }
+select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  border: 1px solid #d4d4d8;
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: white;
+}

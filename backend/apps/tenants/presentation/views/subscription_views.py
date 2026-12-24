@@ -93,9 +93,6 @@ class QuoteView(APIView):
 
 
 class SubscribeView(TenantMixin, APIView):
-    # TODO(billing): there is no payment integration yet. Plan changes are
-    # restricted to workspace owners/admins; add checkout/payment verification
-    # before enabling paid plans in production.
     PLAN_CHANGE_ROLES = (
         TenantMembership.Role.OWNER,
         TenantMembership.Role.ADMIN,
@@ -112,14 +109,22 @@ class SubscribeView(TenantMixin, APIView):
                 "Only workspace owners or admins can change the plan"
             )
         tenant = membership.tenant
-        tenant = SubscriptionService().subscribe(
+        service = SubscriptionService()
+        tenant = service.subscribe(
             tenant=tenant,
             plan_code=serializer.validated_data["plan_code"],
             monitored_seats=serializer.validated_data.get("monitored_seats", 1),
             feature_codes=serializer.validated_data.get("feature_codes") or [],
+            require_payment=True,
         )
-        subscription = SubscriptionService().get_tenant_subscription(tenant)
-        return Response({"subscription": subscription})
+        subscription = service.get_tenant_subscription(tenant)
+        return Response(
+            {
+                "subscription": subscription,
+                "pending_payment": subscription.get("pending_payment"),
+                "payment_required": subscription.get("payment_required", False),
+            }
+        )
 
 
 class WorkspaceCreateView(APIView):

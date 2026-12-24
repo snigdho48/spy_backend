@@ -33,6 +33,19 @@ export default function UsersPage() {
     }
   }
 
+  async function toggleStaff(user: StaffUser) {
+    setError("");
+    try {
+      await api(`/admin/users/${user.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_staff: !user.is_staff }),
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Update failed");
+    }
+  }
+
   return (
     <AdminShell>
       <div className="row">
@@ -75,7 +88,14 @@ export default function UsersPage() {
                   <div className="muted">{user.email}</div>
                 </td>
                 <td>{user.workspace ? `${user.workspace.name} · ${user.workspace.plan}` : "—"}</td>
-                <td>{user.is_staff ? "Yes" : "No"}</td>
+                <td>
+                  {user.is_staff ? "Yes" : "No"}
+                  <div>
+                    <button className="linkish" onClick={() => toggleStaff(user)}>
+                      {user.is_staff ? "Remove staff" : "Make staff"}
+                    </button>
+                  </div>
+                </td>
                 <td>{user.is_active ? "Active" : "Disabled"}</td>
                 <td>
                   <button className="linkish" onClick={() => toggleActive(user)}>

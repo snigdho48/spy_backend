@@ -40,6 +40,16 @@ export type FeatureRow = {
   is_active_listing: boolean;
 };
 
+export type PendingPayment = {
+  id: string;
+  plan_code: string;
+  monitored_seats: number;
+  feature_codes: string[];
+  amount_usd: number;
+  status: string;
+  created_at: string;
+};
+
 export type WorkspaceRow = {
   id: string;
   name: string;
@@ -49,6 +59,8 @@ export type WorkspaceRow = {
   monitored_seats: number;
   selected_features: string[];
   trial_ends_at: string | null;
+  paid_until: string | null;
+  pending_payment: PendingPayment | null;
   device_count: number;
   member_count: number;
   members: { user_id: string; email: string; full_name: string; role: string }[];
@@ -56,6 +68,7 @@ export type WorkspaceRow = {
     plan_name: string;
     price_monthly_usd: number;
     trial_expired: boolean;
+    payment_required?: boolean;
   };
   created_at: string;
 };
@@ -93,7 +106,28 @@ async function parseError(response: Response): Promise<string> {
   }
 }
 
-export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+function clearSession() {
+  localStorage.removeItem("spy_admin_access");
+  localStorage.removeItem("spy_admin_refresh");
+}
+
+async function refreshAccessToken(): Promise<boolean> {
+  const refresh = localStorage.getItem("spy_admin_refresh");
+  if (!refresh) return false;
+  const response = await fetch(`${API_BASE}/auth/token/refresh/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refresh }),
+  });
+  if (!response.ok) return false;
+  const data = (await response.json()) as { access?: string; refresh?: string };
+  if (!data.access) return false;
+  localStorage.setItem("spy_admin_access", data.access);
+  if (data.refresh) localStorage.setItem("spy_admin_refresh", data.refresh);
+  return true;
+}
+
+export async function api<T>(path: string, init?: RequestInit, retried = false): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
@@ -101,12 +135,16 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
-  if (response.status === 401) {
-    localStorage.removeItem("spy_admin_access");
-    localStorage.removeItem("spy_admin_refresh");
+  if (response.status === 401 && !retried) {
+    const refreshed = await refreshAccessToken();
+    if (refreshed) return api<T>(path, init, true);
+    clearSession();
     if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
       window.location.href = "/login";
     }
+  }
+  if (response.status === 403) {
+    clearSession();
   }
   if (!response.ok) {
     throw new Error(await parseError(response));
@@ -124,11 +162,26 @@ export async function login(email: string, password: string) {
   });
   localStorage.setItem("spy_admin_access", data.access);
   localStorage.setItem("spy_admin_refresh", data.refresh);
-  const session = await api<{ user: StaffUser }>("/admin/session/");
-  return session.user;
+  try {
+    const session = await api<{ user: StaffUser }>("/admin/session/");
+    return session.user;
+  } catch (error) {
+    clearSession();
+    throw error;
+  }
 }
 
-export function logout() {
-  localStorage.removeItem("spy_admin_access");
-  localStorage.removeItem("spy_admin_refresh");
+export async function logout() {
+  const refresh = localStorage.getItem("spy_admin_refresh");
+  try {
+    if (refresh) {
+      await api("/auth/logout/", {
+        method: "POST",
+        body: JSON.stringify({ refresh }),
+      });
+    }
+  } catch {
+    // Local session is cleared even if revoke fails.
+  }
+  clearSession();
 }

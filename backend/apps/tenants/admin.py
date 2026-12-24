@@ -2,7 +2,13 @@
 
 from django.contrib import admin
 
-from apps.tenants.models import PackageFeature, PackagePlan, Tenant, TenantMembership
+from apps.tenants.models import (
+    PackageFeature,
+    PackagePlan,
+    SubscriptionPayment,
+    Tenant,
+    TenantMembership,
+)
 
 _IDENTITY_FIELDS = ("id", "created_at", "updated_at")
 
@@ -35,6 +41,7 @@ class TenantAdmin(admin.ModelAdmin):
                     "selected_features",
                     "billing_interval",
                     "trial_ends_at",
+                    "paid_until",
                     "is_active",
                 )
             },
@@ -81,3 +88,20 @@ class PackageFeatureAdmin(admin.ModelAdmin):
     list_filter = ("included_in_free", "is_active_listing")
     search_fields = ("code", "name")
     readonly_fields = _IDENTITY_FIELDS
+
+
+@admin.register(SubscriptionPayment)
+class SubscriptionPaymentAdmin(admin.ModelAdmin):
+    list_display = (
+        "tenant",
+        "plan_code",
+        "amount_usd",
+        "status",
+        "monitored_seats",
+        "created_at",
+    )
+    list_filter = ("status", "plan_code")
+    search_fields = ("tenant__name", "tenant__slug", "plan_code")
+    list_select_related = ("tenant", "confirmed_by")
+    readonly_fields = _IDENTITY_FIELDS
+    ordering = ("-created_at",)

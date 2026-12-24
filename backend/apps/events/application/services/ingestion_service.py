@@ -23,6 +23,7 @@ from apps.events.infrastructure.models.snapshots import (
     DeviceAppInventorySnapshot,
     DeviceContactSnapshot,
 )
+from apps.tenants.application.services.workspace_service import SubscriptionService
 from apps.tenants.infrastructure.models.tenant import Tenant
 from core.domain.exceptions import ConflictError, EntityNotFoundError, ValidationError
 
@@ -67,6 +68,7 @@ class EventIngestionService:
             }
 
         tenant = device.tenant
+        SubscriptionService().require_monitoring(tenant)
 
         consent_service = ConsentService()
         active_consent = consent_service.get_active_consent(device)

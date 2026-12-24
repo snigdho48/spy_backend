@@ -8,7 +8,11 @@ from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 
-from apps.tenants.application.services.workspace_service import WorkspaceService
+from apps.tenants.application.services.workspace_service import (
+    SubscriptionService,
+    WorkspaceService,
+)
+from core.domain.exceptions import ValidationError
 
 User = get_user_model()
 
@@ -164,4 +168,10 @@ class EventStreamConsumer(AsyncWebsocketConsumer):
             .order_by("created_at")
             .first()
         )
-        return str(membership.tenant_id) if membership else None
+        if not membership:
+            return None
+        try:
+            SubscriptionService().require_monitoring(membership.tenant)
+        except ValidationError:
+            return None
+        return str(membership.tenant_id)

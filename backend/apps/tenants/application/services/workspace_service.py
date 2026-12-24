@@ -53,7 +53,7 @@ class WorkspaceService:
                 is_active=True,
                 monitored_seats=1,
                 selected_features=free_feature_codes(),
-                trial_ends_at=timezone.now() + timedelta(days=30),
+                trial_ends_at=timezone.now() + _free_trial_delta(),
             )
             TenantMembership.objects.create(
                 tenant=tenant,
@@ -67,7 +67,11 @@ class WorkspaceService:
         if not name:
             raise ValidationError("Workspace name is required")
 
-        if TenantMembership.objects.filter(user=user, tenant__is_active=True).exists():
+        if (
+            TenantMembership.objects.filter(user=user, tenant__is_active=True)
+            .exclude(tenant__slug__startswith=self.STAGING_SLUG_PREFIX)
+            .exists()
+        ):
             raise ConflictError("You already belong to an active workspace")
 
         base_slug = slugify(name) or "workspace"
@@ -86,7 +90,7 @@ class WorkspaceService:
                 is_active=True,
                 monitored_seats=1,
                 selected_features=free_feature_codes(),
-                trial_ends_at=timezone.now() + timedelta(days=30),
+                trial_ends_at=timezone.now() + _free_trial_delta(),
             )
             TenantMembership.objects.create(
                 tenant=tenant,
@@ -94,6 +98,26 @@ class WorkspaceService:
                 role=TenantMembership.Role.OWNER,
             )
         return tenant
+
+
+def _free_trial_delta() -> timedelta:
+    plan = get_plan("free")
+    days = plan.trial_days if plan and plan.trial_days else 30
+    return timedelta(days=days)
+
+
+def payment_to_dict(payment) -> dict | None:
+    if payment is None:
+        return None
+    return {
+        "id": str(payment.id),
+        "plan_code": payment.plan_code,
+        "monitored_seats": payment.monitored_seats,
+        "feature_codes": payment.feature_codes or [],
+        "amount_usd": float(payment.amount_usd),
+        "status": payment.status,
+        "created_at": payment.created_at.isoformat(),
+    }
 
 
 class SubscriptionService:
@@ -124,16 +148,20 @@ class SubscriptionService:
                 plan_code=plan.code if plan else Tenant.Plan.FREE,
                 monitored_seats=seats,
                 feature_codes=features,
+                listed_only=False,
             )
         except ValueError:
             quote = quote_price(
                 plan_code=Tenant.Plan.FREE,
                 monitored_seats=1,
                 feature_codes=free_feature_codes(),
+                listed_only=False,
             )
 
         trial_expired = self.trial_expired(tenant)
-        is_active = bool(tenant.is_active) and not trial_expired
+        paid_expired = self.paid_period_expired(tenant)
+        pending = self.get_pending_payment(tenant)
+        is_active = bool(tenant.is_active) and not trial_expired and not paid_expired
         return {
             "plan_code": plan.code if plan else tenant.plan,
             "plan_name": plan.name if plan else tenant.plan,
@@ -153,6 +181,10 @@ class SubscriptionService:
             "billing_interval": tenant.billing_interval or "month",
             "trial_ends_at": tenant.trial_ends_at.isoformat() if tenant.trial_ends_at else None,
             "trial_expired": trial_expired,
+            "paid_until": tenant.paid_until.isoformat() if tenant.paid_until else None,
+            "paid_expired": paid_expired,
+            "pending_payment": payment_to_dict(pending),
+            "payment_required": pending is not None,
         }
 
     def quote(
@@ -162,7 +194,7 @@ class SubscriptionService:
         monitored_seats: int,
         feature_codes: list[str],
     ) -> dict:
-        plan = get_plan(plan_code)
+        plan = get_plan(plan_code, listed_only=True)
         if not plan:
             raise ValidationError(f"Unknown plan: {plan_code}")
         seats = int(monitored_seats or 1)
@@ -182,6 +214,31 @@ class SubscriptionService:
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
 
+    def trial_consumed(self, tenant: Tenant) -> bool:
+        if tenant.trial_ends_at is None:
+            return False
+        return timezone.now() >= tenant.trial_ends_at
+
+    def paid_period_expired(self, tenant: Tenant) -> bool:
+        plan = self._plan_for(tenant)
+        if not plan or plan.code == "free":
+            return False
+        if tenant.paid_until is None:
+            return False
+        return timezone.now() >= tenant.paid_until
+
+    def get_pending_payment(self, tenant: Tenant):
+        from apps.tenants.infrastructure.models.billing import SubscriptionPayment
+
+        return (
+            SubscriptionPayment.objects.filter(
+                tenant=tenant,
+                status=SubscriptionPayment.Status.PENDING,
+            )
+            .order_by("-created_at")
+            .first()
+        )
+
     def subscribe(
         self,
         *,
@@ -189,8 +246,11 @@ class SubscriptionService:
         plan_code: str,
         monitored_seats: int = 1,
         feature_codes: list[str] | None = None,
+        require_payment: bool = False,
+        activate: bool = True,
+        confirmed_by=None,
     ) -> Tenant:
-        plan = get_plan(plan_code)
+        plan = get_plan(plan_code, listed_only=True)
         if not plan:
             raise ValidationError(f"Unknown plan: {plan_code}")
 
@@ -212,16 +272,61 @@ class SubscriptionService:
                 f"Choose at least {active_count} users."
             )
 
-        tenant.plan = plan.code
+        if plan.code == "free":
+            if self.trial_consumed(tenant):
+                raise ValidationError(
+                    "The free trial has already ended. Choose a paid package to continue."
+                )
+            self._cancel_pending_payments(tenant)
+            return self._apply_plan(
+                tenant=tenant,
+                quote=quote,
+                activate=activate,
+                paid_until=None,
+            )
+
+        if require_payment:
+            self._replace_pending_payment(tenant, quote)
+            tenant.refresh_from_db()
+            return tenant
+
+        paid_until = timezone.now() + timedelta(days=30)
+        self._cancel_pending_payments(tenant)
+        tenant = self._apply_plan(
+            tenant=tenant,
+            quote=quote,
+            activate=activate,
+            paid_until=paid_until,
+        )
+        self._record_paid_payment(tenant, quote, confirmed_by=confirmed_by, paid_until=paid_until)
+        return tenant
+
+    def confirm_pending_payment(self, tenant: Tenant, *, confirmed_by=None) -> Tenant:
+        payment = self.get_pending_payment(tenant)
+        if payment is None:
+            raise ValidationError("This workspace has no pending payment")
+        tenant = self.subscribe(
+            tenant=tenant,
+            plan_code=payment.plan_code,
+            monitored_seats=payment.monitored_seats,
+            feature_codes=payment.feature_codes or [],
+            require_payment=False,
+            activate=True,
+            confirmed_by=confirmed_by,
+        )
+        return tenant
+
+    def _apply_plan(self, *, tenant: Tenant, quote: dict, activate: bool, paid_until) -> Tenant:
+        plan = get_plan(quote["plan_code"], listed_only=False)
+        tenant.plan = quote["plan_code"]
         tenant.monitored_seats = quote["monitored_seats"]
         tenant.selected_features = quote["feature_codes"]
         tenant.billing_interval = "month"
-        tenant.is_active = True
-        if plan.code == "free":
-            if tenant.trial_ends_at is None:
-                tenant.trial_ends_at = timezone.now() + timedelta(days=plan.trial_days or 30)
-        else:
-            tenant.trial_ends_at = None
+        if activate:
+            tenant.is_active = True
+        tenant.paid_until = paid_until
+        if plan and plan.code == "free" and tenant.trial_ends_at is None:
+            tenant.trial_ends_at = timezone.now() + _free_trial_delta()
         tenant.save(
             update_fields=[
                 "plan",
@@ -230,25 +335,90 @@ class SubscriptionService:
                 "billing_interval",
                 "is_active",
                 "trial_ends_at",
+                "paid_until",
                 "updated_at",
             ]
         )
         return tenant
 
-    def ensure_tenant_can_add_device(self, tenant: Tenant) -> None:
-        from apps.devices.infrastructure.models.device import Device
+    def _replace_pending_payment(self, tenant: Tenant, quote: dict) -> None:
+        from apps.tenants.infrastructure.models.billing import SubscriptionPayment
 
-        if self.trial_expired(tenant):
-            raise ValidationError(
-                "The 30-day free trial has ended. Choose a paid package to add devices."
-            )
+        self._cancel_pending_payments(tenant)
+        SubscriptionPayment.objects.create(
+            tenant=tenant,
+            plan_code=quote["plan_code"],
+            monitored_seats=quote["monitored_seats"],
+            feature_codes=quote["feature_codes"],
+            amount_usd=quote["price_monthly_usd"],
+            status=SubscriptionPayment.Status.PENDING,
+        )
+
+    def _cancel_pending_payments(self, tenant: Tenant) -> None:
+        from apps.tenants.infrastructure.models.billing import SubscriptionPayment
+
+        SubscriptionPayment.objects.filter(
+            tenant=tenant,
+            status=SubscriptionPayment.Status.PENDING,
+        ).update(status=SubscriptionPayment.Status.CANCELLED)
+
+    def _record_paid_payment(self, tenant: Tenant, quote: dict, *, confirmed_by, paid_until) -> None:
+        from apps.tenants.infrastructure.models.billing import SubscriptionPayment
+
+        SubscriptionPayment.objects.create(
+            tenant=tenant,
+            plan_code=quote["plan_code"],
+            monitored_seats=quote["monitored_seats"],
+            feature_codes=quote["feature_codes"],
+            amount_usd=quote["price_monthly_usd"],
+            status=SubscriptionPayment.Status.PAID,
+            period_start=timezone.now(),
+            period_end=paid_until,
+            confirmed_by=confirmed_by,
+        )
+
+    def ensure_monitoring_allowed(self, tenant: Tenant) -> None:
         if not tenant.is_active:
             raise ValidationError(
                 "Workspace subscription is inactive. Choose a plan to continue."
             )
+        if self.trial_expired(tenant):
+            raise ValidationError(
+                "The free trial has ended. Choose a paid package to continue monitoring."
+            )
+        if self.paid_period_expired(tenant):
+            raise ValidationError(
+                "The monthly package has expired. Renew the package to continue monitoring."
+            )
+
+    def close_live_sessions(self, tenant: Tenant, *, reason: str = "subscription_expired") -> None:
+        from apps.devices.application.services.live_media_service import LiveMediaService
+        from apps.devices.application.services.screen_share_service import ScreenShareService
+        from apps.devices.infrastructure.models.device import Device
+
+        screen = ScreenShareService()
+        media = LiveMediaService()
+        for device in Device.objects.filter(tenant=tenant, status=Device.Status.ACTIVE):
+            screen.terminate_open_for_device(device, reason=reason)
+            media.close_open_sessions_for_device(device, reason=reason)
+
+    def require_monitoring(self, tenant: Tenant) -> None:
+        try:
+            self.ensure_monitoring_allowed(tenant)
+        except ValidationError:
+            self.close_live_sessions(tenant)
+            raise
+
+    def ensure_tenant_can_add_device(self, tenant: Tenant) -> None:
+        from apps.devices.infrastructure.models.device import Device
+
+        self.require_monitoring(tenant)
 
         plan = self._plan_for(tenant)
-        seat_limit = 1 if (plan and plan.code == "free") else (tenant.monitored_seats or 1)
+        if plan and plan.code == "free":
+            seat_limit = plan.max_devices or 1
+        else:
+            seat_limit = tenant.monitored_seats or 1
         active_count = Device.objects.filter(
             tenant=tenant,
             status__in=[Device.Status.PENDING, Device.Status.ACTIVE],
@@ -260,6 +430,7 @@ class SubscriptionService:
             )
 
     def ensure_features_allowed(self, tenant: Tenant, consent_scopes: list[str]) -> None:
+        self.require_monitoring(tenant)
         allowed = set(self._selected_features(tenant))
         blocked = [scope for scope in consent_scopes if scope not in allowed]
         if blocked:

@@ -75,8 +75,11 @@ class TestSubscribeRoleGate:
             format="json",
         )
         assert response.status_code == status.HTTP_200_OK
-        assert response.data["subscription"]["plan_code"] == "personal"
-        assert response.data["subscription"]["monitored_seats"] == 2
+        assert response.data["payment_required"] is True
+        assert response.data["subscription"]["plan_code"] == "free"
+        pending = response.data["pending_payment"]
+        assert pending["plan_code"] == "personal"
+        assert pending["monitored_seats"] == 2
 
 
 @pytest.mark.django_db

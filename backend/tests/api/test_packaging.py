@@ -1,9 +1,14 @@
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from apps.tenants.application.services.workspace_service import SubscriptionService
+from apps.tenants.domain.plan_catalog import invalidate_catalog_cache
+from apps.tenants.infrastructure.models.catalog import PackageFeature
 from apps.tenants.infrastructure.models.tenant import Tenant
 
 
@@ -86,6 +91,10 @@ class TestPackaging:
             format="json",
         )
         assert subscribe.status_code == status.HTTP_200_OK
+        assert subscribe.data["payment_required"] is True
+        SubscriptionService().confirm_pending_payment(
+            Tenant.objects.get(pk=monitor["tenant"]["id"])
+        )
 
         _auth(api_client, monitored["tokens"])
         initiate = api_client.post(
@@ -137,3 +146,76 @@ class TestPackaging:
             format="json",
         )
         assert complete.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_paid_subscribe_waits_for_payment_confirmation(self, api_client):
+        data = _register(api_client, "pay@example.com", "Pay Org")
+        _auth(api_client, data["tokens"])
+        response = api_client.post(
+            reverse("subscription-subscribe"),
+            {
+                "plan_code": "family",
+                "monitored_seats": 2,
+                "feature_codes": ["location", "sms"],
+            },
+            format="json",
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["payment_required"] is True
+        assert response.data["subscription"]["plan_code"] == "free"
+        tenant = Tenant.objects.get(pk=data["tenant"]["id"])
+        SubscriptionService().confirm_pending_payment(tenant)
+        tenant.refresh_from_db()
+        assert tenant.plan == "family"
+        assert tenant.monitored_seats == 2
+        assert tenant.paid_until is not None
+
+    def test_expired_trial_cannot_restart_free_plan(self, api_client):
+        data = _register(api_client, "restart@example.com", "Restart Org")
+        tenant = Tenant.objects.get(pk=data["tenant"]["id"])
+        tenant.trial_ends_at = timezone.now()
+        tenant.save(update_fields=["trial_ends_at", "updated_at"])
+        _auth(api_client, data["tokens"])
+        response = api_client.post(
+            reverse("subscription-subscribe"),
+            {"plan_code": "free", "monitored_seats": 1, "feature_codes": []},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_unlisted_feature_cannot_be_quoted(self, api_client):
+        data = _register(api_client, "unlist@example.com", "Unlist Org")
+        _auth(api_client, data["tokens"])
+        feature = PackageFeature.objects.get(code="sms")
+        feature.is_active_listing = False
+        feature.save(update_fields=["is_active_listing", "updated_at"])
+        response = api_client.post(
+            reverse("subscription-quote"),
+            {
+                "plan_code": "personal",
+                "monitored_seats": 1,
+                "feature_codes": ["sms"],
+            },
+            format="json",
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_expired_trial_blocks_event_list(self, api_client):
+        data = _register(api_client, "events-exp@example.com", "Events Exp")
+        tenant = Tenant.objects.get(pk=data["tenant"]["id"])
+        tenant.trial_ends_at = timezone.now()
+        tenant.save(update_fields=["trial_ends_at", "updated_at"])
+        _auth(api_client, data["tokens"])
+        response = api_client.get(reverse("event-list"))
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_catalog_cache_avoids_repeat_subscription_queries(self, api_client):
+        data = _register(api_client, "cache@example.com", "Cache Org")
+        tenant = Tenant.objects.get(pk=data["tenant"]["id"])
+        invalidate_catalog_cache()
+        service = SubscriptionService()
+        with CaptureQueriesContext(connection) as first:
+            service.get_tenant_subscription(tenant)
+        with CaptureQueriesContext(connection) as second:
+            service.get_tenant_subscription(tenant)
+        assert len(first) > len(second)
+        assert len(second) <= 2

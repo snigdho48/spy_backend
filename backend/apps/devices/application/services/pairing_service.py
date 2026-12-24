@@ -107,11 +107,11 @@ class DevicePairingService:
         ):
             raise PermissionDeniedError("Insufficient permissions to complete pairing")
 
-        SubscriptionService().ensure_tenant_can_add_device(tenant)
-        SubscriptionService().ensure_features_allowed(tenant, consent_scopes)
-
         ctx = get_audit_context()
         with transaction.atomic():
+            tenant = Tenant.objects.select_for_update().get(pk=tenant.pk)
+            SubscriptionService().ensure_tenant_can_add_device(tenant)
+            SubscriptionService().ensure_features_allowed(tenant, consent_scopes)
             device = pairing.device
 
             if device.tenant_id != tenant.id:
@@ -322,6 +322,7 @@ class ConsentService:
             raise ConsentRequiredError(
                 f"Device has not granted '{required_scope}' consent scope"
             )
+        SubscriptionService().ensure_features_allowed(device.tenant, [required_scope])
 
     def revoke_consent(self, *, device: Device, user: User) -> None:
         DeviceManagementService().disconnect_device(

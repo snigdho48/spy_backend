@@ -13,6 +13,7 @@ from apps.devices.application.services.pairing_service import ConsentService
 from apps.devices.application.services.sharing_pause_service import SharingPauseService
 from apps.devices.infrastructure.models.device import Device
 from apps.devices.infrastructure.models.live_media import LiveMediaSession
+from apps.tenants.application.services.workspace_service import SubscriptionService
 from apps.tenants.infrastructure.models.membership import TenantMembership
 from apps.tenants.infrastructure.models.tenant import Tenant
 from core.domain.exceptions import (
@@ -50,6 +51,7 @@ class LiveMediaService:
             raise ConsentRequiredError(
                 f"Device has not granted scope(s): {', '.join(sorted(missing))}"
             )
+        SubscriptionService().ensure_features_allowed(device.tenant, list(scopes))
 
     def _require_not_paused(self, device: Device) -> None:
         if SharingPauseService().get_active_pause(device):
@@ -79,6 +81,7 @@ class LiveMediaService:
         )
         if not session:
             raise EntityNotFoundError("Live media session not found")
+        SubscriptionService().require_monitoring(session.tenant)
         if session.device.owner_id == user.id:
             return session
         membership = TenantMembership.objects.filter(

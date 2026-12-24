@@ -1,16 +1,49 @@
-from django.db.models import Q
+from decimal import Decimal, InvalidOperation
+
+from django.db.models import Count, Prefetch, Q
 from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.infrastructure.models.user import User
 from apps.devices.infrastructure.models.device import Device
-from apps.tenants.application.services.workspace_service import SubscriptionService
-from apps.tenants.domain.plan_catalog import get_feature, get_plan
+from apps.tenants.application.services.workspace_service import (
+    SubscriptionService,
+    payment_to_dict,
+)
+from apps.tenants.infrastructure.models.billing import SubscriptionPayment
 from apps.tenants.infrastructure.models.catalog import PackageFeature, PackagePlan
 from apps.tenants.infrastructure.models.membership import TenantMembership
 from apps.tenants.infrastructure.models.tenant import Tenant
 from core.domain.exceptions import EntityNotFoundError, ValidationError
+
+
+def _as_bool(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def _as_money(value, field: str) -> Decimal:
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValidationError(f"{field} must be a number") from exc
+    if amount < 0:
+        raise ValidationError(f"{field} cannot be negative")
+    return amount.quantize(Decimal("0.01"))
+
+
+def _as_positive_int(value, field: str, *, minimum: int = 0) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(f"{field} must be an integer") from exc
+    if number < minimum:
+        raise ValidationError(f"{field} must be at least {minimum}")
+    return number
 
 
 def _user_payload(user: User) -> dict:
@@ -43,10 +76,15 @@ def _user_payload(user: User) -> dict:
 
 def _workspace_payload(tenant: Tenant) -> dict:
     subscription = SubscriptionService().get_tenant_subscription(tenant)
-    device_count = Device.objects.filter(
-        tenant=tenant,
-        status__in=[Device.Status.PENDING, Device.Status.ACTIVE],
-    ).count()
+    device_count = getattr(tenant, "active_device_count", None)
+    if device_count is None:
+        device_count = Device.objects.filter(
+            tenant=tenant,
+            status__in=[Device.Status.PENDING, Device.Status.ACTIVE],
+        ).count()
+    memberships = getattr(tenant, "prefetched_memberships", None)
+    if memberships is None:
+        memberships = tenant.memberships.select_related("user").all()
     members = [
         {
             "user_id": str(m.user_id),
@@ -54,8 +92,12 @@ def _workspace_payload(tenant: Tenant) -> dict:
             "full_name": m.user.full_name,
             "role": m.role,
         }
-        for m in tenant.memberships.select_related("user").all()
+        for m in memberships
     ]
+    pending_rows = getattr(tenant, "prefetched_pending_payments", None)
+    pending = pending_rows[0] if pending_rows else None
+    if pending_rows is None:
+        pending = SubscriptionService().get_pending_payment(tenant)
     return {
         "id": str(tenant.id),
         "name": tenant.name,
@@ -65,6 +107,8 @@ def _workspace_payload(tenant: Tenant) -> dict:
         "monitored_seats": tenant.monitored_seats,
         "selected_features": tenant.selected_features or [],
         "trial_ends_at": tenant.trial_ends_at.isoformat() if tenant.trial_ends_at else None,
+        "paid_until": tenant.paid_until.isoformat() if tenant.paid_until else None,
+        "pending_payment": payment_to_dict(pending) if pending else subscription.get("pending_payment"),
         "device_count": device_count,
         "member_count": len(members),
         "members": members,
@@ -151,22 +195,32 @@ class AdminUserDetailView(APIView):
         user = User.objects.filter(pk=user_id).first()
         if not user:
             raise EntityNotFoundError("User not found")
-        if user.id == request.user.id and request.data.get("is_active") is False:
+        if user.id == request.user.id and "is_active" in request.data and not _as_bool(request.data.get("is_active")):
             raise ValidationError("You cannot deactivate your own staff account")
-        if user.id == request.user.id and request.data.get("is_staff") is False:
+        if user.id == request.user.id and "is_staff" in request.data and not _as_bool(request.data.get("is_staff")):
             raise ValidationError("You cannot remove your own staff access")
+        if user.is_superuser and not request.user.is_superuser:
+            raise ValidationError("Only a superuser can change a superuser account")
+        if (
+            user.is_staff
+            and user.id != request.user.id
+            and "is_active" in request.data
+            and not _as_bool(request.data.get("is_active"))
+            and not request.user.is_superuser
+        ):
+            raise ValidationError("Only a superuser can deactivate another staff account")
 
         updates = []
         if "full_name" in request.data:
             user.full_name = str(request.data.get("full_name") or "")
             updates.append("full_name")
         if "is_active" in request.data:
-            user.is_active = bool(request.data.get("is_active"))
+            user.is_active = _as_bool(request.data.get("is_active"))
             updates.append("is_active")
         if "is_staff" in request.data:
             if not request.user.is_superuser:
                 raise ValidationError("Only a superuser can change staff access")
-            user.is_staff = bool(request.data.get("is_staff"))
+            user.is_staff = _as_bool(request.data.get("is_staff"))
             updates.append("is_staff")
         if updates:
             updates.append("updated_at")
@@ -179,7 +233,30 @@ class AdminWorkspaceListView(APIView):
 
     def get(self, request):
         query = (request.query_params.get("q") or "").strip()
-        tenants = Tenant.objects.all().order_by("-created_at")
+        tenants = (
+            Tenant.objects.all()
+            .annotate(
+                active_device_count=Count(
+                    "devices",
+                    filter=Q(devices__status__in=[Device.Status.PENDING, Device.Status.ACTIVE]),
+                )
+            )
+            .prefetch_related(
+                Prefetch(
+                    "memberships",
+                    queryset=TenantMembership.objects.select_related("user"),
+                    to_attr="prefetched_memberships",
+                ),
+                Prefetch(
+                    "subscription_payments",
+                    queryset=SubscriptionPayment.objects.filter(
+                        status=SubscriptionPayment.Status.PENDING
+                    ).order_by("-created_at"),
+                    to_attr="prefetched_pending_payments",
+                ),
+            )
+            .order_by("-created_at")
+        )
         if query:
             tenants = tenants.filter(Q(name__icontains=query) | Q(slug__icontains=query))
         return Response({"results": [_workspace_payload(tenant) for tenant in tenants[:200]]})
@@ -199,31 +276,44 @@ class AdminWorkspaceDetailView(APIView):
         if not tenant:
             raise EntityNotFoundError("Workspace not found")
 
+        desired_active = tenant.is_active
         if "is_active" in request.data:
-            tenant.is_active = bool(request.data.get("is_active"))
+            desired_active = _as_bool(request.data.get("is_active"))
+            tenant.is_active = desired_active
             tenant.save(update_fields=["is_active", "updated_at"])
 
+        if request.data.get("confirm_payment"):
+            SubscriptionService().confirm_pending_payment(
+                tenant,
+                confirmed_by=request.user,
+            )
+            tenant.refresh_from_db()
+
         plan_code = request.data.get("plan_code")
-        if plan_code:
+        seats = (
+            _as_positive_int(request.data.get("monitored_seats"), "monitored_seats", minimum=1)
+            if "monitored_seats" in request.data
+            else (tenant.monitored_seats or 1)
+        )
+        features = (
+            request.data.get("feature_codes")
+            if "feature_codes" in request.data
+            else (tenant.selected_features or [])
+        )
+        if plan_code or "monitored_seats" in request.data or "feature_codes" in request.data:
             SubscriptionService().subscribe(
                 tenant=tenant,
-                plan_code=plan_code,
-                monitored_seats=int(request.data.get("monitored_seats") or tenant.monitored_seats or 1),
-                feature_codes=request.data.get("feature_codes")
-                or tenant.selected_features
-                or [],
+                plan_code=plan_code or tenant.plan,
+                monitored_seats=seats,
+                feature_codes=features or [],
+                require_payment=False,
+                activate=desired_active,
+                confirmed_by=request.user,
             )
             tenant.refresh_from_db()
-        elif "monitored_seats" in request.data or "feature_codes" in request.data:
-            SubscriptionService().subscribe(
-                tenant=tenant,
-                plan_code=tenant.plan,
-                monitored_seats=int(request.data.get("monitored_seats") or tenant.monitored_seats or 1),
-                feature_codes=request.data.get("feature_codes")
-                if "feature_codes" in request.data
-                else (tenant.selected_features or []),
-            )
-            tenant.refresh_from_db()
+            if tenant.is_active != desired_active:
+                tenant.is_active = desired_active
+                tenant.save(update_fields=["is_active", "updated_at"])
 
         return Response({"workspace": _workspace_payload(tenant)})
 
@@ -245,13 +335,17 @@ class AdminPackageListView(APIView):
         plan = PackagePlan.objects.create(
             code=code,
             name=name,
-            price_per_user_usd=request.data.get("price_per_user_usd") or 0,
-            max_devices=int(request.data.get("max_devices") or 1),
-            max_members=int(request.data.get("max_members") or 2),
-            event_retention_days=int(request.data.get("event_retention_days") or 7),
-            trial_days=int(request.data.get("trial_days") or 0),
+            price_per_user_usd=_as_money(request.data.get("price_per_user_usd") or 0, "price_per_user_usd"),
+            max_devices=_as_positive_int(request.data.get("max_devices") or 1, "max_devices", minimum=1),
+            max_members=_as_positive_int(request.data.get("max_members") or 2, "max_members", minimum=1),
+            event_retention_days=_as_positive_int(
+                request.data.get("event_retention_days") or 7,
+                "event_retention_days",
+                minimum=1,
+            ),
+            trial_days=_as_positive_int(request.data.get("trial_days") or 0, "trial_days"),
             marketing_features=request.data.get("marketing_features") or [],
-            is_active_listing=bool(request.data.get("is_active_listing", True)),
+            is_active_listing=_as_bool(request.data.get("is_active_listing", True)),
         )
         return Response({"package": _package_payload(plan)}, status=201)
 
@@ -263,18 +357,26 @@ class AdminPackageDetailView(APIView):
         plan = PackagePlan.objects.filter(code=code).first()
         if not plan:
             raise EntityNotFoundError("Package not found")
-        for field in (
-            "name",
-            "price_per_user_usd",
-            "max_devices",
-            "max_members",
-            "event_retention_days",
-            "trial_days",
-            "marketing_features",
-            "is_active_listing",
-        ):
-            if field in request.data:
-                setattr(plan, field, request.data.get(field))
+        if "name" in request.data:
+            plan.name = str(request.data.get("name") or "").strip() or plan.name
+        if "price_per_user_usd" in request.data:
+            plan.price_per_user_usd = _as_money(request.data.get("price_per_user_usd"), "price_per_user_usd")
+        if "max_devices" in request.data:
+            plan.max_devices = _as_positive_int(request.data.get("max_devices"), "max_devices", minimum=1)
+        if "max_members" in request.data:
+            plan.max_members = _as_positive_int(request.data.get("max_members"), "max_members", minimum=1)
+        if "event_retention_days" in request.data:
+            plan.event_retention_days = _as_positive_int(
+                request.data.get("event_retention_days"),
+                "event_retention_days",
+                minimum=1,
+            )
+        if "trial_days" in request.data:
+            plan.trial_days = _as_positive_int(request.data.get("trial_days"), "trial_days")
+        if "marketing_features" in request.data:
+            plan.marketing_features = request.data.get("marketing_features") or []
+        if "is_active_listing" in request.data:
+            plan.is_active_listing = _as_bool(request.data.get("is_active_listing"))
         plan.save()
         return Response({"package": _package_payload(plan)})
 
@@ -297,9 +399,9 @@ class AdminFeatureListView(APIView):
             code=code,
             name=name,
             description=str(request.data.get("description") or ""),
-            price_per_user_usd=request.data.get("price_per_user_usd") or 0,
-            included_in_free=bool(request.data.get("included_in_free", False)),
-            is_active_listing=bool(request.data.get("is_active_listing", True)),
+            price_per_user_usd=_as_money(request.data.get("price_per_user_usd") or 0, "price_per_user_usd"),
+            included_in_free=_as_bool(request.data.get("included_in_free", False)),
+            is_active_listing=_as_bool(request.data.get("is_active_listing", True)),
         )
         return Response({"feature": _feature_payload(feature)}, status=201)
 
@@ -311,17 +413,18 @@ class AdminFeatureDetailView(APIView):
         feature = PackageFeature.objects.filter(code=code).first()
         if not feature:
             raise EntityNotFoundError("Feature not found")
-        for field in (
-            "name",
-            "description",
-            "price_per_user_usd",
-            "included_in_free",
-            "is_active_listing",
-        ):
-            if field in request.data:
-                setattr(feature, field, request.data.get(field))
+        if "name" in request.data:
+            feature.name = str(request.data.get("name") or "").strip() or feature.name
+        if "description" in request.data:
+            feature.description = str(request.data.get("description") or "")
+        if "price_per_user_usd" in request.data:
+            feature.price_per_user_usd = _as_money(
+                request.data.get("price_per_user_usd"),
+                "price_per_user_usd",
+            )
+        if "included_in_free" in request.data:
+            feature.included_in_free = _as_bool(request.data.get("included_in_free"))
+        if "is_active_listing" in request.data:
+            feature.is_active_listing = _as_bool(request.data.get("is_active_listing"))
         feature.save()
-        # Keep unused imports referenced for catalog cache refresh after edits.
-        get_plan("free")
-        get_feature(feature.code)
         return Response({"feature": _feature_payload(feature)})
